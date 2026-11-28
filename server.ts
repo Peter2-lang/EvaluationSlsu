@@ -995,10 +995,13 @@ app.get('/api/health', async (_req, res) => {
 
 app.get('/api/database/status', async (_req, res) => {
   const result = await checkDatabaseHealth();
-  return res.status(result.statusCode).json({
-    connected: result.body.database === 'connected' && result.body.schema === 'ready',
+  return res.status(result.body.database === 'connected' ? 200 : 503).json({
+    connected: result.body.database === 'connected',
     schemaReady: result.body.schema === 'ready',
-    hint: result.statusCode === 200 ? undefined : result.body.database === 'connected'
+    configurationReady: result.body.configuration === 'ready',
+    hint: result.statusCode === 200 ? undefined : result.body.configuration === 'missing'
+      ? 'Supabase environment configuration is incomplete.'
+      : result.body.database === 'connected'
       ? 'The application database schema is incomplete. Ask an administrator to run the schema audit.'
       : 'The application cannot reach Supabase. Check the project status and Vercel environment configuration.'
   });
@@ -2758,27 +2761,41 @@ async function supabaseStateRequest(path: string, init?: RequestInit) {
     throw new Error('Supabase server configuration is missing SUPABASE_URL or a supported service key.');
   }
 
-  const response = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
-    ...init,
-    signal: init?.signal || AbortSignal.timeout(8_000),
-    headers: {
-      apikey: supabaseSecretKey,
-      ...(supabaseSecretKey.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${supabaseSecretKey}` }),
-      ...(init?.headers || {})
-    }
-  });
+  const resource = path.split('?')[0];
+  let response: globalThis.Response;
+  try {
+    response = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
+      ...init,
+      signal: init?.signal || AbortSignal.timeout(8_000),
+      headers: {
+        apikey: supabaseSecretKey,
+        ...(supabaseSecretKey.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${supabaseSecretKey}` }),
+        ...(init?.headers || {})
+      }
+    });
+  } catch (error) {
+    throw new Error(`Supabase transport failed for ${resource}.`, { cause: error });
+  }
 
   if (!response.ok) {
     const message = await response.text();
-    throw new SupabaseRequestError(response.status, message);
+    throw new SupabaseRequestError(response.status, message, resource);
   }
   return response;
 }
 
 class SupabaseRequestError extends Error {
-  constructor(readonly status: number, readonly responseBody: string) {
-    super(`Supabase request failed (${status}): ${responseBody}`);
+  readonly code: string | undefined;
+
+  constructor(readonly status: number, readonly responseBody: string, readonly resource: string) {
+    super(`Supabase ${resource} request failed (HTTP ${status}): ${responseBody}`);
     this.name = 'SupabaseRequestError';
+    try {
+      const parsed = JSON.parse(responseBody) as { code?: unknown };
+      this.code = typeof parsed.code === 'string' ? parsed.code : undefined;
+    } catch {
+      this.code = undefined;
+    }
   }
 }
 

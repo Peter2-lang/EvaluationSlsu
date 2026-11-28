@@ -12,14 +12,15 @@ export default async function handler(req: Request, res: Response) {
   const isHealthCheck = pathname === '/api/health' || pathname === '/health';
   const isDatabaseStatus = pathname === '/api/database/status' || pathname === '/database/status';
   const isPublicEvaluation = /^\/api\/public\/forms(?:\/.*)?$/.test(pathname);
+  const isPublicConfiguration = pathname === '/api/public/config' || pathname === '/public/config';
 
   try {
-    if (!isHealthCheck && !isDatabaseStatus && !isPublicEvaluation) {
+    if (!isHealthCheck && !isDatabaseStatus && !isPublicEvaluation && !isPublicConfiguration) {
       await initializeServer();
     }
     app(req, res);
   } catch (error) {
-    console.error('Failed to initialize the Vercel API function:', error);
+    console.error('Failed to initialize the Vercel API function:', { method: req.method, pathname, error });
     if (isDatabaseStatus) {
       sendJson(res, 503, {
         connected: false,

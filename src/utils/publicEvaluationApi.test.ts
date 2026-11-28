@@ -58,7 +58,7 @@ test('public API reads published forms and persists one response per submission 
   try {
     const health = await originalFetch(`${baseUrl}/api/health`);
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { status: 'healthy', database: 'connected', schema: 'ready', api: 'available' });
+    assert.deepEqual(await health.json(), { status: 'healthy', database: 'connected', schema: 'ready', configuration: 'ready', api: 'available' });
     schemaReady = false;
     const unready = await originalFetch(`${baseUrl}/api/health`);
     assert.equal(unready.status, 503);
