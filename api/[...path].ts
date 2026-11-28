@@ -11,9 +11,10 @@ export default async function handler(req: Request, res: Response) {
   const pathname = new URL(req.url || '/', 'http://localhost').pathname;
   const isHealthCheck = pathname === '/api/health' || pathname === '/health';
   const isDatabaseStatus = pathname === '/api/database/status' || pathname === '/database/status';
+  const isPublicEvaluation = /^\/api\/public\/forms(?:\/.*)?$/.test(pathname);
 
   try {
-    if (!isHealthCheck && !isDatabaseStatus) {
+    if (!isHealthCheck && !isDatabaseStatus && !isPublicEvaluation) {
       await initializeServer();
     }
     app(req, res);

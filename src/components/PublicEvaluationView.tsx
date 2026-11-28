@@ -196,6 +196,7 @@ export const PublicEvaluationView: React.FC<{ formId?: string; theme: WebsiteThe
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const idempotencyKey = useRef<string>(crypto.randomUUID());
 
   useEffect(() => {
@@ -211,25 +212,56 @@ export const PublicEvaluationView: React.FC<{ formId?: string; theme: WebsiteThe
     }
     setIsLoading(true);
     setError('');
+    setBundle(null);
+    setForms([]);
     const path = formId ? `/api/public/forms/${encodeURIComponent(formId)}` : '/api/public/forms';
-    publicApi(path, { signal: controller.signal })
-      .then(async response => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'The evaluation could not be loaded.');
-        if (formId) {
-          setBundle(data as PublicFormResponse);
-          setForms([]);
-        } else {
-          setForms(data as PublicFormListing[]);
-          setBundle(null);
+    const load = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await publicApi(path, { signal: controller.signal });
+          if (!response.headers.get('Content-Type')?.includes('application/json')) {
+            throw new Error('The evaluation service returned an invalid response. Please try again.');
+          }
+          const data = await response.json();
+          if (!response.ok) {
+            if (response.status === 503 && attempt < 2) {
+              await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+              continue;
+            }
+            if (response.status === 404) throw new Error('This evaluation was not found.');
+            if (response.status === 409) throw new Error('This evaluation has not been published yet.');
+            if (response.status === 410) throw new Error('This evaluation is closed.');
+            if (response.status === 503) throw new Error('The evaluation database is temporarily unavailable. Please try again.');
+            throw new Error(typeof data?.error === 'string' ? data.error : 'The evaluation could not be loaded.');
+          }
+          if (formId) {
+            if (!data?.form || !data?.activity || !Array.isArray(data.form.sections)) throw new Error('The evaluation service returned an invalid form.');
+            setBundle(data as PublicFormResponse);
+          } else {
+            if (!Array.isArray(data)) throw new Error('The evaluation service returned an invalid list.');
+            setForms(data as PublicFormListing[]);
+          }
+          return;
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          if (cause instanceof TypeError && navigator.onLine && attempt < 2) {
+            await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+            continue;
+          }
+          if (cause instanceof TypeError && !navigator.onLine) {
+            setError('Internet connection unavailable. Reconnect and try again.');
+          } else if (cause instanceof Error) {
+            setError(cause.message);
+          } else {
+            setError('The evaluation could not be loaded.');
+          }
+          return;
         }
-      })
-      .catch(cause => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'The evaluation could not be loaded.');
-      })
-      .finally(() => { if (!controller.signal.aborted) setIsLoading(false); });
+      }
+    };
+    void load().finally(() => { if (!controller.signal.aborted) setIsLoading(false); });
     return () => controller.abort();
-  }, [formId]);
+  }, [formId, reloadKey]);
 
   const goBack = () => {
     if (submitted) {
@@ -238,6 +270,7 @@ export const PublicEvaluationView: React.FC<{ formId?: string; theme: WebsiteThe
     }
     if (formId) window.location.assign('/evaluate');
     else if (window.history.length > 1) window.history.back();
+    else window.location.assign('/');
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -266,6 +299,7 @@ export const PublicEvaluationView: React.FC<{ formId?: string; theme: WebsiteThe
         headers: { 'Idempotency-Key': idempotencyKey.current },
         body: JSON.stringify({ answers, comments, consentAccepted })
       });
+      if (!response.headers.get('Content-Type')?.includes('application/json')) throw new Error('The submission service returned an invalid response.');
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'The evaluation could not be submitted.');
       setSubmitted(true);
@@ -318,7 +352,10 @@ export const PublicEvaluationView: React.FC<{ formId?: string; theme: WebsiteThe
         ) : error && !bundle ? (
           <section className="rounded-xl border border-rose-200 bg-white p-6 text-center">
             <p role="alert" className="text-sm text-rose-700">{error}</p>
-            <a href="/evaluate" className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--brand-primary)] px-4 text-sm font-semibold text-white">View available evaluations <ExternalLink className="h-4 w-4" /></a>
+            <div className="mt-4 flex flex-wrap justify-center gap-3">
+              <button type="button" onClick={() => setReloadKey(current => current + 1)} className="min-h-11 rounded-lg bg-[var(--brand-primary)] px-4 text-sm font-semibold text-white">Retry</button>
+              {formId ? <a href="/evaluate" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--sidebar-border)] px-4 text-sm font-semibold text-[var(--brand-accent)]">View available evaluations <ExternalLink className="h-4 w-4" /></a> : <button type="button" onClick={goBack} className="min-h-11 rounded-lg border border-[var(--sidebar-border)] px-4 text-sm font-semibold text-[var(--brand-accent)]">Back</button>}
+            </div>
           </section>
         ) : !formId ? (
           <section className="space-y-4">

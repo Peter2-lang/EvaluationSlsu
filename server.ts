@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { checkDatabaseHealth } from './lib/databaseHealth.js';
 
 dotenv.config({ path: ['.env.local', '.env'] });
 
@@ -25,6 +26,7 @@ app.use((req, res, next) => {
     req.path.startsWith('/api/') &&
     !req.path.startsWith('/api/ai/') &&
     !req.path.startsWith('/api/auth/') &&
+    !/^\/api\/public\/forms\/[^/]+\/submissions$/.test(req.path) &&
     req.path !== '/api/account/password' &&
     req.path !== '/api/theme' &&
     req.path !== '/api/theme/reset' &&
@@ -67,7 +69,7 @@ app.use('/api', async (req, res, next) => {
     res.setHeader('Expires', '0');
     res.setHeader('Vary', 'Authorization');
   }
-  if (['/health', '/database/status', '/auth/logout'].includes(req.path)) return next();
+  if (['/health', '/database/status', '/auth/logout'].includes(req.path) || req.path.startsWith('/public/forms')) return next();
 
   try {
     await persistenceQueue;
@@ -986,30 +988,20 @@ app.post('/api/auth/logout', async (req, res) => {
   return res.json({ success: true });
 });
 
-app.get('/api/health', (_req, res) => {
-  return res.status(200).json({ status: 'ok', service: 'evaluation-api' });
+app.get('/api/health', async (_req, res) => {
+  const result = await checkDatabaseHealth();
+  return res.status(result.statusCode).json(result.body);
 });
 
 app.get('/api/database/status', async (_req, res) => {
-  try {
-    await supabaseStateRequest('users?select=id&limit=1');
-    await supabaseStateRequest('evaluation_forms?select=id,publicEnabled,expiresAt&limit=1');
-    await supabaseStateRequest('public_evaluation_submission_limits?select=rate_limit_key&limit=1');
-    return res.json({ connected: true, publicEvaluationSchemaReady: true });
-  } catch (error) {
-    console.error('Supabase database status check failed:', error);
-    const message = error instanceof Error ? error.message : '';
-    const hint = message.includes('credentials are not configured')
-      ? 'Configure SUPABASE_URL and SUPABASE_SECRET_KEY in the deployment environment.'
-      : message.includes('SUPABASE_URL')
-        ? 'Set SUPABASE_URL to the project URL from the same Supabase project as the API keys.'
-      : message.includes('(401)') || message.includes('(403)')
-        ? 'Supabase rejected the server key. Check that SUPABASE_SECRET_KEY belongs to this project and is current.'
-        : message.includes('(404)')
-            ? 'A required application table or public-form schema field was not found. Re-run supabase/schema.sql in the Supabase SQL Editor.'
-          : 'Check the Supabase project URL, server key, and database availability.';
-    return res.status(503).json({ connected: false, hint });
-  }
+  const result = await checkDatabaseHealth();
+  return res.status(result.statusCode).json({
+    connected: result.body.database === 'connected' && result.body.schema === 'ready',
+    schemaReady: result.body.schema === 'ready',
+    hint: result.statusCode === 200 ? undefined : result.body.database === 'connected'
+      ? 'The application database schema is incomplete. Ask an administrator to run the schema audit.'
+      : 'The application cannot reach Supabase. Check the project status and Vercel environment configuration.'
+  });
 });
 
 // ==========================================
@@ -1262,20 +1254,43 @@ app.patch('/api/settings', async (req, res) => {
 // ==========================================
 let evaluationForms: any[] = [];
 
-function getPublicFormBundle(formId: string) {
-  const form = evaluationForms.find(item => item.id === formId);
-  if (!form || form.status !== 'published' || form.publicEnabled === false) return null;
+type PublicFormLookup =
+  | { form: any; activity: ServerActivity; status?: never; code?: never; error?: never }
+  | { form?: never; activity?: never; status: number; code: string; error: string };
 
-  const activity = activities.find(item =>
-    item.id === form.activityId || item.assignedFormId === form.id
-  );
-  if (!activity || !['active', 'upcoming'].includes(activity.status)) return null;
-  if (activity.surveyMode === 'offline') return null;
+async function loadPublicFormBundle(formId: string): Promise<PublicFormLookup> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(formId)) {
+    return { status: 400, code: 'INVALID_EVALUATION_ID', error: 'Invalid evaluation link.' };
+  }
+  const formResponse = await supabaseStateRequest(`evaluation_forms?id=eq.${encodeURIComponent(formId)}&select=*&limit=1`);
+  const formRows = await formResponse.json() as any[];
+  if (!Array.isArray(formRows)) throw new Error('Supabase returned invalid evaluation form JSON.');
+  const form = formRows[0];
+  if (!form) return { status: 404, code: 'EVALUATION_NOT_FOUND', error: 'This evaluation was not found.' };
+  if (form.status !== 'published') {
+    return { status: form.status === 'draft' ? 409 : 410, code: form.status === 'draft' ? 'NOT_PUBLISHED' : 'EVALUATION_CLOSED', error: form.status === 'draft' ? 'This evaluation has not been published yet.' : 'This evaluation is closed.' };
+  }
+  if (form.publicEnabled === false) return { status: 410, code: 'EVALUATION_CLOSED', error: 'This evaluation is closed.' };
 
+  const activityPath = form.activityId
+    ? `activities?id=eq.${encodeURIComponent(form.activityId)}&select=*&limit=1`
+    : `activities?assignedFormId=eq.${encodeURIComponent(formId)}&select=*&limit=1`;
+  const activityResponse = await supabaseStateRequest(activityPath);
+  let activityRows = await activityResponse.json() as ServerActivity[];
+  if (!Array.isArray(activityRows)) throw new Error('Supabase returned invalid activity JSON.');
+  if (!activityRows[0] && form.activityId) {
+    const fallbackResponse = await supabaseStateRequest(`activities?assignedFormId=eq.${encodeURIComponent(formId)}&select=*&limit=1`);
+    activityRows = await fallbackResponse.json() as ServerActivity[];
+    if (!Array.isArray(activityRows)) throw new Error('Supabase returned invalid activity JSON.');
+  }
+  const activity = activityRows[0];
+  if (!activity || !['active', 'upcoming'].includes(activity.status) || activity.surveyMode === 'offline') {
+    return { status: 410, code: 'EVALUATION_CLOSED', error: 'This evaluation is closed.' };
+  }
   const today = new Date().toISOString().slice(0, 10);
   const expiration = form.expiresAt || activity.deadline;
-  if (expiration && expiration < today) return null;
-
+  if (expiration && expiration < today) return { status: 410, code: 'EVALUATION_CLOSED', error: 'This evaluation is closed.' };
+  if (!Array.isArray(form.sections)) throw new Error('Published evaluation form sections are invalid.');
   return { form, activity };
 }
 
@@ -1374,54 +1389,83 @@ export function validatePublicAnswers(form: PublicValidationForm, answers: unkno
   return null;
 }
 
-app.get('/api/public/forms', (_req, res) => {
-  const publicForms = evaluationForms.flatMap(form => {
-    const bundle = getPublicFormBundle(form.id);
-    return bundle ? [{
-      id: bundle.form.id,
-      title: bundle.form.title,
-      activityTitle: bundle.activity.title,
-      activityDate: bundle.activity.date,
-      venue: bundle.activity.venue
-    }] : [];
-  });
-  res.setHeader('Cache-Control', 'no-store');
-  res.json(publicForms);
+app.get('/api/public/forms', async (_req, res) => {
+  try {
+    const [formsResponse, activitiesResponse] = await Promise.all([
+      supabaseStateRequest('evaluation_forms?status=eq.published&publicEnabled=eq.true&select=id,title,activityId,expiresAt'),
+      supabaseStateRequest('activities?status=in.(active,upcoming)&select=id,title,date,venue,deadline,surveyMode,assignedFormId')
+    ]);
+    const publicForms = await formsResponse.json() as Array<{ id: string; title: string; activityId?: string; expiresAt?: string }>;
+    const availableActivities = await activitiesResponse.json() as ServerActivity[];
+    if (!Array.isArray(publicForms) || !Array.isArray(availableActivities)) throw new Error('Supabase returned invalid public form JSON.');
+    const today = new Date().toISOString().slice(0, 10);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(publicForms.flatMap(form => {
+      const activity = availableActivities.find(item => item.id === form.activityId || item.assignedFormId === form.id);
+      if (!activity || activity.surveyMode === 'offline') return [];
+      const expiration = form.expiresAt || activity.deadline;
+      if (expiration && expiration < today) return [];
+      return [{ id: form.id, title: form.title, activityTitle: activity.title, activityDate: activity.date, venue: activity.venue }];
+    }));
+  } catch (error) {
+    console.error('Failed to retrieve public evaluations from Supabase:', error);
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE', error: 'Evaluations are temporarily unavailable. Please try again.' });
+  }
 });
 
-app.get('/api/public/forms/:id', (req, res) => {
-  const bundle = getPublicFormBundle(req.params.id);
-  if (!bundle) return res.status(404).json({ error: 'This evaluation form is unavailable or has expired.' });
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({
-    form: {
-      id: bundle.form.id,
-      title: bundle.form.title,
-      description: bundle.form.description,
-      instructions: bundle.form.instructions,
-      sections: bundle.form.sections,
-      expiresAt: bundle.form.expiresAt || bundle.activity.deadline
-    },
-    activity: {
-      title: bundle.activity.title,
-      description: bundle.activity.description,
-      date: bundle.activity.date,
-      venue: bundle.activity.venue
-    }
-  });
+app.get('/api/public/forms/:id', async (req, res) => {
+  try {
+    const lookup = await loadPublicFormBundle(req.params.id);
+    if (lookup.status !== undefined) return res.status(lookup.status).json({ code: lookup.code, error: lookup.error });
+    const { form, activity } = lookup;
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      form: {
+        id: form.id,
+        title: form.title,
+        description: form.description,
+        instructions: form.instructions,
+        sections: form.sections,
+        expiresAt: form.expiresAt || activity.deadline
+      },
+      activity: {
+        title: activity.title,
+        description: activity.description,
+        date: activity.date,
+        venue: activity.venue
+      }
+    });
+  } catch (error) {
+    console.error('Failed to retrieve public evaluation from Supabase:', error);
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE', error: 'This evaluation is temporarily unavailable. Please try again.' });
+  }
 });
 
 app.post('/api/public/forms/:id/submissions', async (req, res) => {
-  const bundle = getPublicFormBundle(req.params.id);
-  if (!bundle) return res.status(404).json({ error: 'This evaluation form is unavailable or has expired.' });
+  let bundle: { form: any; activity: ServerActivity };
+  try {
+    const lookup = await loadPublicFormBundle(req.params.id);
+    if (lookup.status !== undefined) return res.status(lookup.status).json({ code: lookup.code, error: lookup.error });
+    bundle = lookup;
+  } catch (error) {
+    console.error('Failed to load public evaluation before submission:', error);
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE', error: 'Submissions are temporarily unavailable. Please try again.' });
+  }
 
   const idempotencyKey = req.get('Idempotency-Key') || '';
   if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(idempotencyKey)) {
     return res.status(400).json({ error: 'A valid submission token is required. Reload the page and try again.' });
   }
   const controlNumber = `PUB-${idempotencyKey}`;
-  const previousSubmission = evaluations.find(item => item.controlNumber === controlNumber);
-  if (previousSubmission) return res.status(200).json({ success: true, submissionId: previousSubmission.id });
+  try {
+    const priorResponse = await supabaseStateRequest(`evaluations?controlNumber=eq.${encodeURIComponent(controlNumber)}&select=id&limit=1`);
+    const priorRows = await priorResponse.json() as Array<{ id: string }>;
+    if (!Array.isArray(priorRows)) throw new Error('Supabase returned invalid submission lookup JSON.');
+    if (priorRows[0]) return res.status(200).json({ success: true, submissionId: priorRows[0].id });
+  } catch (error) {
+    console.error('Failed to check public submission idempotency:', error);
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE', error: 'Submissions are temporarily unavailable. Please try again.' });
+  }
 
   const rateKey = createHash('sha256')
     .update(`${bundle.form.id}:${req.ip || req.socket.remoteAddress || 'unknown'}`)
@@ -1501,8 +1545,26 @@ app.post('/api/public/forms/:id/submissions', async (req, res) => {
     consentAccepted: true,
     adminFollowUpStatus: 'none'
   };
-  evaluations.unshift(submission);
-  return res.status(201).json({ success: true, submissionId: submission.id });
+  try {
+    const insertResponse = await supabaseStateRequest('evaluations?on_conflict=controlNumber&select=id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' },
+      body: JSON.stringify(submission)
+    });
+    const insertedRows = await insertResponse.json() as Array<{ id: string }>;
+    if (!Array.isArray(insertedRows)) throw new Error('Supabase returned invalid submission insert JSON.');
+    if (insertedRows[0]) {
+      lastSnapshotHydratedAt = 0;
+      return res.status(201).json({ success: true, submissionId: insertedRows[0].id });
+    }
+    const priorResponse = await supabaseStateRequest(`evaluations?controlNumber=eq.${encodeURIComponent(controlNumber)}&select=id&limit=1`);
+    const priorRows = await priorResponse.json() as Array<{ id: string }>;
+    if (!Array.isArray(priorRows) || !priorRows[0]) throw new Error('A duplicate submission could not be found after insert.');
+    return res.status(200).json({ success: true, submissionId: priorRows[0].id });
+  } catch (error) {
+    console.error('Failed to persist public evaluation to Supabase:', error);
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE', error: 'Your evaluation could not be saved. Please try again.' });
+  }
 });
 
 // Forms endpoints
