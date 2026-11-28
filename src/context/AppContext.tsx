@@ -135,6 +135,8 @@ interface AppContextType {
   loginWithEmail: (email: string, password: string) => Promise<boolean>;
   loginWithGoogle: () => Promise<string | null>;
   logout: () => Promise<void>;
+  updateMyProfile: (profile: { name: string; department: string; title: string }) => Promise<boolean>;
+  changeMyPassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   updateUserRole: (userId: string, newRole: UserRole, status?: 'active' | 'inactive') => Promise<void>;
   createUserAccount: (accountData: Partial<UserAccount>) => Promise<UserAccount | null>;
   deleteUserAccount: (userId: string) => Promise<boolean>;
@@ -203,7 +205,7 @@ interface AppContextType {
   // Actions
   submitEvaluation: (evaluationData: Partial<EvaluationSubmission>) => Promise<{ success: boolean; evaluation?: EvaluationSubmission; error?: string }>;
   syncOfflineQueue: () => Promise<{ success: boolean; count: number; error?: string }>;
-  logAuditAction: (action: string, resourceId: string, reason: string, controlNumber?: string) => Promise<void>;
+  logAuditAction: (action: string, resourceId: string, reason: string, controlNumber?: string) => Promise<boolean>;
   updateFollowUpStatus: (evalId: string, status: 'none' | 'pending' | 'in_progress' | 'resolved', notes: string) => Promise<boolean>;
   
   // UI Modal states
@@ -213,7 +215,7 @@ interface AppContextType {
   setShowSyncModal: (show: boolean) => void;
   lastSubmittedEvaluation: EvaluationSubmission | null;
   setLastSubmittedEvaluation: (evalItem: EvaluationSubmission | null) => void;
-  exportDataAsCSV: (includePII?: boolean) => void;
+  exportDataAsCSV: (includePII?: boolean) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -570,6 +572,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addToast({ type: 'info', title: 'Signed Out', description: 'Your session has ended.' });
   };
 
+  const updateMyProfile = async (profile: { name: string; department: string; title: string }): Promise<boolean> => {
+    try {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(currentUser.id)}/profile`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile)
+      });
+      if (!res.ok) throw new Error(await getApiError(res, 'Could not save your profile.'));
+
+      const updated = await res.json() as UserAccount;
+      setCurrentUser(updated);
+      setUsers(previous => previous.map(user => user.id === updated.id ? updated : user));
+      addToast({ type: 'success', title: 'Profile Updated', description: 'Your profile changes were saved.' });
+      return true;
+    } catch (error) {
+      addToast({
+        type: 'error',
+        title: 'Profile Not Saved',
+        description: error instanceof Error ? error.message : 'Could not save your profile.'
+      });
+      return false;
+    }
+  };
+
+  const changeMyPassword = async (currentPassword: string, newPassword: string): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/account/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      if (!res.ok) throw new Error(await getApiError(res, 'Could not update your password.'));
+
+      addToast({ type: 'success', title: 'Password Changed', description: 'Your Supabase account password was updated.' });
+      return true;
+    } catch (error) {
+      addToast({
+        type: 'error',
+        title: 'Password Not Changed',
+        description: error instanceof Error ? error.message : 'Could not update your password.'
+      });
+      return false;
+    }
+  };
+
   // User management
   const updateUserRole = async (userId: string, newRole: UserRole, status: 'active' | 'inactive' = 'active') => {
     try {
@@ -630,8 +677,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(await getApiError(res, 'Could not delete this account.'));
 
-      setUsers(prev => prev.filter(u => u.id !== userId));
-      addToast({ type: 'info', title: 'User Removed', description: 'Account deleted.' });
+      setUsers(prev => prev.map(user => user.id === userId ? { ...user, status: 'inactive' } : user));
+      addToast({ type: 'info', title: 'User Deactivated', description: 'Account access has been disabled.' });
       return true;
     } catch (error) {
       addToast({
@@ -847,8 +894,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await apiFetch(`/api/surveys/${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(await getApiError(res, 'The survey could not be deleted.'));
 
-      setSurveys(prev => prev.filter(s => s.id !== id));
-      addToast({ type: 'info', title: 'Survey Archived', description: 'Survey removed from active list.' });
+      setSurveys(prev => prev.map(survey => survey.id === id ? { ...survey, status: 'closed' } : survey));
+      addToast({ type: 'info', title: 'Survey Archived', description: 'The survey was closed and its responses were retained.' });
       return true;
     } catch (error) {
       addToast({
@@ -1371,7 +1418,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (!res.ok) {
         const errorData = await res.json();
-        return { success: false, error: errorData.message || 'Submission failed' };
+        return { success: false, error: errorData.message || errorData.error || 'Submission failed' };
       }
 
       const createdEvaluation: EvaluationSubmission = await res.json();
@@ -1384,8 +1431,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: `Control No: ${createdEvaluation.controlNumber}. Verified under RA 10173.`
       });
       return { success: true, evaluation: createdEvaluation };
-    } catch {
-      return { success: false, error: 'Network error submitting evaluation' };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : 'Network error submitting evaluation' };
     }
   };
 
@@ -1413,13 +1460,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         return { success: true, count: data.syncedCount };
       }
-      return { success: false, count: 0, error: 'Sync endpoint returned error.' };
+      return { success: false, count: 0, error: await getApiError(res, 'The server could not synchronize these records.') };
     } catch (err: any) {
       return { success: false, count: 0, error: err.message };
     }
   };
 
-  const logAuditAction = async (action: string, resourceId: string, reason: string, controlNumber?: string) => {
+  const logAuditAction = async (action: string, resourceId: string, reason: string, controlNumber?: string): Promise<boolean> => {
     try {
       const res = await apiFetch('/api/audit-logs', {
         method: 'POST',
@@ -1432,21 +1479,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           adminName: currentUser.name
         })
       });
-      if (res.ok) {
-        const newLog = await res.json();
-        setAuditLogs(prev => [newLog, ...prev]);
-      }
-    } catch {
-      const fallbackLog: AuditLog = {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        adminName: currentUser.name,
-        action,
-        resourceId,
-        participantControlNumber: controlNumber,
-        reason
-      };
-      setAuditLogs(prev => [fallbackLog, ...prev]);
+      if (!res.ok) throw new Error(await getApiError(res, 'The audit event could not be recorded.'));
+      const newLog = await res.json();
+      setAuditLogs(prev => [newLog, ...prev]);
+      return true;
+    } catch (error) {
+      addToast({
+        type: 'error',
+        title: 'Audit Event Not Recorded',
+        description: error instanceof Error ? error.message : 'The audit event could not be recorded.'
+      });
+      return false;
     }
   };
 
@@ -1472,13 +1515,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const exportDataAsCSV = (includePII: boolean = false) => {
+  const exportDataAsCSV = async (includePII: boolean = false): Promise<void> => {
     if (includePII) {
-      logAuditAction(
+      const logged = await logAuditAction(
         'FULL_PII_CSV_EXPORT',
         'evaluations_dataset',
         'Authorized administrative bulk export for AACCUP Level III accreditation review.'
       );
+      if (!logged) return;
     }
 
     const headers = [
@@ -1551,6 +1595,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginWithEmail,
         loginWithGoogle,
         logout,
+        updateMyProfile,
+        changeMyPassword,
         updateUserRole,
         createUserAccount,
         deleteUserAccount,

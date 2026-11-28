@@ -42,6 +42,7 @@ export const AdminSurveyManager: React.FC = () => {
   // Modals
   const [showModal, setShowModal] = useState(false);
   const [editingSurvey, setEditingSurvey] = useState<Survey | null>(null);
+  const [isSavingSurvey, setIsSavingSurvey] = useState(false);
   const [viewResponsesSurvey, setViewResponsesSurvey] = useState<Survey | null>(null);
   const [surveyResponses, setSurveyResponses] = useState<SurveyResponse[]>([]);
   const [responsesLoading, setResponsesLoading] = useState(false);
@@ -158,11 +159,13 @@ export const AdminSurveyManager: React.FC = () => {
 
   const handleSaveSurvey = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingSurvey) return;
     if (!formTitle.trim()) {
       addToast({ type: 'info', title: 'Title Required', description: 'Please provide a survey title.' });
       return;
     }
 
+    setIsSavingSurvey(true);
     try {
       if (editingSurvey) {
         await updateSurvey(editingSurvey.id, {
@@ -192,8 +195,14 @@ export const AdminSurveyManager: React.FC = () => {
         addToast({ type: 'success', title: 'Survey Created', description: `"${formTitle}" is now ready.` });
       }
       setShowModal(false);
-    } catch {
-      addToast({ type: 'error', title: 'Operation Failed', description: 'Could not save survey.' });
+    } catch (error) {
+      addToast({
+        type: 'error',
+        title: 'Survey Not Saved',
+        description: error instanceof Error ? error.message : 'Could not save survey.'
+      });
+    } finally {
+      setIsSavingSurvey(false);
     }
   };
 
@@ -217,7 +226,7 @@ export const AdminSurveyManager: React.FC = () => {
   };
 
   const handleDelete = async (id: string, title: string) => {
-    if (confirm(`Are you sure you want to delete the survey "${title}"?`)) {
+    if (confirm(`Archive the survey "${title}"? Its responses will be retained.`)) {
       await deleteSurvey(id);
     }
   };
@@ -430,6 +439,8 @@ export const AdminSurveyManager: React.FC = () => {
                   </button>
                   <button
                     onClick={() => handleDelete(survey.id, survey.title)}
+                    title="Archive survey"
+                    aria-label={`Archive survey ${survey.title}`}
                     className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -646,16 +657,18 @@ export const AdminSurveyManager: React.FC = () => {
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={isSavingSurvey}
                   onClick={() => setShowModal(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold disabled:cursor-wait disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-lg bg-blue-900 hover:bg-blue-950 text-white font-bold"
+                  disabled={isSavingSurvey}
+                  className="px-5 py-2 rounded-lg bg-blue-900 hover:bg-blue-950 text-white font-bold disabled:cursor-wait disabled:opacity-60"
                 >
-                  Save Survey
+                  {isSavingSurvey ? 'Saving Survey...' : 'Save Survey'}
                 </button>
               </div>
             </form>

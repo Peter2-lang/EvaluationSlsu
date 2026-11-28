@@ -25,6 +25,7 @@ app.use((req, res, next) => {
     req.path.startsWith('/api/') &&
     !req.path.startsWith('/api/ai/') &&
     !req.path.startsWith('/api/auth/') &&
+    req.path !== '/api/account/password' &&
     req.path !== '/api/theme' &&
     req.path !== '/api/theme/reset' &&
     req.path !== '/api/settings' &&
@@ -656,7 +657,13 @@ app.post('/api/sync', (req, res) => {
 // 6. Update Admin Follow-up Status
 app.patch('/api/evaluations/:id/status', (req, res) => {
   const { id } = req.params;
-  const { status, notes, adminName } = req.body;
+  const { status, notes } = req.body || {};
+  if (!['none', 'pending', 'in_progress', 'resolved'].includes(status)) {
+    return res.status(400).json({ error: 'Choose a valid evaluation follow-up status.' });
+  }
+  if (notes !== undefined && (typeof notes !== 'string' || notes.length > 5000)) {
+    return res.status(400).json({ error: 'Follow-up notes cannot exceed 5000 characters.' });
+  }
   const evalItem = evaluations.find(e => e.id === id);
   if (!evalItem) {
     res.status(404).json({ error: 'Evaluation not found' });
@@ -667,9 +674,9 @@ app.patch('/api/evaluations/:id/status', (req, res) => {
   if (notes !== undefined) evalItem.adminNotes = notes;
 
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
-    adminName: adminName || 'Extension Administrator',
+    adminName: (res.locals.user as ServerUser).name,
     action: 'STATUS_UPDATE',
     resourceId: id,
     participantControlNumber: evalItem.controlNumber,
@@ -685,15 +692,26 @@ app.get('/api/audit-logs', (_req, res) => {
 });
 
 app.post('/api/audit-logs', (req, res) => {
-  const { adminName, action, resourceId, participantControlNumber, reason } = req.body;
+  const { action, resourceId, participantControlNumber, reason } = req.body || {};
+  if (
+    typeof action !== 'string' || !action.trim() || action.length > 100 ||
+    typeof resourceId !== 'string' || !resourceId.trim() || resourceId.length > 200 ||
+    typeof reason !== 'string' || !reason.trim() || reason.length > 1000 ||
+    (participantControlNumber !== undefined &&
+      (typeof participantControlNumber !== 'string' || participantControlNumber.length > 100))
+  ) {
+    return res.status(400).json({ error: 'Provide a valid audit action, resource, and reason.' });
+  }
+  const account = res.locals.user as ServerUser;
   const newLog: AuditLog = {
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
-    adminName: adminName || 'Extension Coordinator',
-    action: action || 'UNMASK_PARTICIPANT_PII',
-    resourceId: resourceId || '',
-    participantControlNumber: participantControlNumber || '',
-    reason: reason || 'Authorized institutional follow-up under RA 10173.'
+    adminName: account.name,
+    action: action.trim(),
+    resourceId: resourceId.trim(),
+    participantControlNumber,
+    reason: reason.trim(),
+    ipAddress: req.ip
   };
   auditLogs.unshift(newLog);
   res.status(201).json(newLog);
@@ -1003,20 +1021,24 @@ app.get('/api/users', (_req, res) => {
 
 app.patch('/api/users/:id/role', (req, res) => {
   const { id } = req.params;
-  const { role, status, department, title } = req.body;
+  const { role, status, department, title } = req.body || {};
+  if (role !== undefined && !['admin', 'participant'].includes(role)) return res.status(400).json({ error: 'Choose a valid account role.' });
+  if (status !== undefined && !['active', 'inactive'].includes(status)) return res.status(400).json({ error: 'Choose a valid account status.' });
+  if (department !== undefined && (typeof department !== 'string' || department.length > 200)) return res.status(400).json({ error: 'Department cannot exceed 200 characters.' });
+  if (title !== undefined && (typeof title !== 'string' || title.length > 200)) return res.status(400).json({ error: 'Title cannot exceed 200 characters.' });
   const targetUser = users.find(u => u.id === id);
   if (!targetUser) {
     return res.status(404).json({ error: 'User account not found' });
   }
 
-  if (role) targetUser.role = role;
-  if (status) targetUser.status = status;
-  if (department) targetUser.department = department;
-  if (title) targetUser.title = title;
+  if (role !== undefined) targetUser.role = role;
+  if (status !== undefined) targetUser.status = status;
+  if (department !== undefined) targetUser.department = department.trim();
+  if (title !== undefined) targetUser.title = title.trim();
 
   // Log in audit log
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'USER_ROLE_MODIFIED',
@@ -1028,10 +1050,13 @@ app.patch('/api/users/:id/role', (req, res) => {
 });
 
 app.post('/api/users', async (req, res) => {
-  const { name, email, role, department, title } = req.body;
-  if (typeof name !== 'string' || !name.trim() || typeof email !== 'string' || !email.trim()) {
-    return res.status(400).json({ error: 'Name and email are required fields.' });
+  const { name, email, role, department, title } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 200 || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ error: 'Enter a name and a valid email address.' });
   }
+  if (role !== undefined && !['admin', 'participant'].includes(role)) return res.status(400).json({ error: 'Choose a valid account role.' });
+  if (department !== undefined && (typeof department !== 'string' || department.length > 200)) return res.status(400).json({ error: 'Department cannot exceed 200 characters.' });
+  if (title !== undefined && (typeof title !== 'string' || title.length > 200)) return res.status(400).json({ error: 'Title cannot exceed 200 characters.' });
   if (!supabaseUrl || !supabaseSecretKey) {
     return res.status(503).json({ error: 'Supabase account management is not configured on the server.' });
   }
@@ -1071,8 +1096,8 @@ app.post('/api/users', async (req, res) => {
     name: name.trim(),
     email: normalizedEmail,
     role: role || 'participant',
-    department: department || 'SLSU Hinunangan',
-    title: title || 'Staff Member',
+    department: department?.trim() || 'SLSU Hinunangan',
+    title: title?.trim() || 'Staff Member',
     status: 'active',
     lastLogin: new Date().toISOString()
   };
@@ -1820,7 +1845,7 @@ app.delete('/api/forms/:id', (req, res) => {
     if (activity.assignedFormId === deleted.id) activity.assignedFormId = undefined;
   });
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'FORM_DELETED',
@@ -1838,7 +1863,7 @@ app.post('/api/forms/:id/duplicate', (req, res) => {
   }
   const cloned = {
     ...orig,
-    id: `form-${Date.now()}`,
+    id: `form-${randomUUID()}`,
     title: `${orig.title} (Copy)`,
     status: 'draft',
     publicEnabled: true,
@@ -1848,7 +1873,7 @@ app.post('/api/forms/:id/duplicate', (req, res) => {
   };
   evaluationForms.unshift(cloned);
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'FORM_DUPLICATED',
@@ -1865,6 +1890,80 @@ let surveys: any[] = [];
 
 let surveyResponses: any[] = [];
 
+function isValidDateOnly(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export function validateSurveyDefinition(survey: any): string | null {
+  if (!survey || typeof survey !== 'object' || Array.isArray(survey)) return 'A valid survey is required.';
+  if (typeof survey.title !== 'string' || !survey.title.trim() || survey.title.trim().length > 200) return 'A survey title between 1 and 200 characters is required.';
+  if (typeof survey.description !== 'string' || survey.description.length > 3000) return 'Survey description cannot exceed 3000 characters.';
+  if (survey.instructions !== undefined && (typeof survey.instructions !== 'string' || survey.instructions.length > 3000)) return 'Survey instructions cannot exceed 3000 characters.';
+  if (!['draft', 'published', 'closed'].includes(survey.status)) return 'Choose a valid survey status.';
+  if (typeof survey.isAnonymous !== 'boolean') return 'Choose whether survey responses are anonymous.';
+  if (typeof survey.targetAudience !== 'string' || survey.targetAudience.length > 200) return 'Survey audience cannot exceed 200 characters.';
+  if (!isValidDateOnly(survey.startDate) || !isValidDateOnly(survey.endDate) || survey.startDate > survey.endDate) return 'Enter a valid survey date range.';
+  if (!Array.isArray(survey.questions) || survey.questions.length < 1 || survey.questions.length > 300) return 'A survey needs between 1 and 300 questions.';
+
+  const ids = new Set<string>();
+  for (const question of survey.questions) {
+    if (
+      !question ||
+      typeof question.id !== 'string' ||
+      !question.id.trim() ||
+      ids.has(question.id) ||
+      typeof question.title !== 'string' ||
+      !question.title.trim() ||
+      question.title.length > 1000 ||
+      !['rating_scale', 'single_choice', 'multiple_choice', 'text'].includes(question.type) ||
+      typeof question.required !== 'boolean'
+    ) return 'A survey question has an invalid or duplicate ID, title, type, or required setting.';
+    ids.add(question.id);
+    if (question.description !== undefined && (typeof question.description !== 'string' || question.description.length > 2000)) return `Question "${question.title}" has invalid help text.`;
+    if (['single_choice', 'multiple_choice'].includes(question.type) &&
+      (!Array.isArray(question.options) || question.options.length < 2 || question.options.length > 100 ||
+       question.options.some((option: unknown) => typeof option !== 'string' || !option.trim() || option.length > 300))) {
+      return `Question "${question.title}" needs between 2 and 100 valid options.`;
+    }
+  }
+  return null;
+}
+
+export function validateSurveyAnswers(survey: any, answers: unknown): string | null {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return 'Survey answers are required.';
+  const submitted = answers as Record<string, unknown>;
+  const questions = survey.questions as Array<{ id: string; title: string; type: string; required: boolean; options?: string[] }>;
+  const allowedIds = new Set(questions.map(question => question.id));
+  if (Object.keys(submitted).some(id => !allowedIds.has(id))) return 'The submission contains answers to unknown survey questions.';
+
+  for (const question of questions) {
+    const answer = submitted[question.id];
+    const isEmpty = answer === undefined || answer === null || answer === '' || (Array.isArray(answer) && answer.length === 0);
+    if (question.required && isEmpty) return `A response is required for "${question.title}".`;
+    if (isEmpty) continue;
+
+    if (question.type === 'rating_scale' && (!Number.isInteger(answer) || Number(answer) < 1 || Number(answer) > 5)) {
+      return `The response for "${question.title}" must be a whole number from 1 to 5.`;
+    }
+    if (question.type === 'single_choice' && (typeof answer !== 'string' || !question.options?.includes(answer))) {
+      return `The response for "${question.title}" is not an allowed option.`;
+    }
+    if (question.type === 'multiple_choice' && (
+      !Array.isArray(answer) ||
+      answer.some(option => typeof option !== 'string' || !question.options?.includes(option)) ||
+      new Set(answer).size !== answer.length
+    )) {
+      return `The response for "${question.title}" contains an invalid option.`;
+    }
+    if (question.type === 'text' && (typeof answer !== 'string' || answer.length > 10000)) {
+      return `The response for "${question.title}" must be text of at most 10,000 characters.`;
+    }
+  }
+  return null;
+}
+
 // Survey endpoints
 app.get('/api/surveys', (_req, res) => {
   const account = res.locals.user as ServerUser;
@@ -1877,22 +1976,24 @@ app.get('/api/surveys', (_req, res) => {
 });
 
 app.post('/api/surveys', (req, res) => {
-  const newSurvey = {
-    id: `survey-${Date.now()}`,
-    title: req.body.title || 'Untitled Stakeholder Survey',
-    description: req.body.description || '',
-    instructions: req.body.instructions || '',
-    status: req.body.status || 'draft',
-    isAnonymous: req.body.isAnonymous !== undefined ? req.body.isAnonymous : true,
-    targetAudience: req.body.targetAudience || 'Community Beneficiaries',
-    startDate: req.body.startDate || new Date().toISOString().split('T')[0],
-    endDate: req.body.endDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-    questions: req.body.questions || [],
-    createdAt: new Date().toISOString()
+  const payload = {
+    title: req.body?.title,
+    description: req.body?.description ?? '',
+    instructions: req.body?.instructions ?? '',
+    status: req.body?.status ?? 'draft',
+    isAnonymous: req.body?.isAnonymous ?? true,
+    targetAudience: req.body?.targetAudience ?? '',
+    startDate: req.body?.startDate,
+    endDate: req.body?.endDate,
+    questions: req.body?.questions
   };
+  const validationError = validateSurveyDefinition(payload);
+  if (validationError) return res.status(400).json({ error: validationError });
+
+  const newSurvey = { ...payload, id: `survey-${randomUUID()}`, createdAt: new Date().toISOString() };
   surveys.unshift(newSurvey);
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'SURVEY_CREATED',
@@ -1908,9 +2009,25 @@ app.put('/api/surveys/:id', (req, res) => {
     res.status(404).json({ error: 'Survey not found' });
     return;
   }
-  surveys[idx] = { ...surveys[idx], ...req.body };
+  const currentSurvey = surveys[idx];
+  const payload = req.body || {};
+  const updatedSurvey = {
+    ...currentSurvey,
+    title: payload.title ?? currentSurvey.title,
+    description: payload.description ?? currentSurvey.description,
+    instructions: payload.instructions ?? currentSurvey.instructions,
+    status: payload.status ?? currentSurvey.status,
+    isAnonymous: payload.isAnonymous ?? currentSurvey.isAnonymous,
+    targetAudience: payload.targetAudience ?? currentSurvey.targetAudience,
+    startDate: payload.startDate ?? currentSurvey.startDate,
+    endDate: payload.endDate ?? currentSurvey.endDate,
+    questions: payload.questions ?? currentSurvey.questions
+  };
+  const validationError = validateSurveyDefinition(updatedSurvey);
+  if (validationError) return res.status(400).json({ error: validationError });
+  surveys[idx] = updatedSurvey;
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'SURVEY_UPDATED',
@@ -1921,21 +2038,21 @@ app.put('/api/surveys/:id', (req, res) => {
 });
 
 app.delete('/api/surveys/:id', (req, res) => {
-  const idx = surveys.findIndex(s => s.id === req.params.id);
-  if (idx === -1) {
+  const survey = surveys.find(s => s.id === req.params.id);
+  if (!survey) {
     res.status(404).json({ error: 'Survey not found' });
     return;
   }
-  const deleted = surveys.splice(idx, 1)[0];
+  survey.status = 'closed';
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
-    action: 'SURVEY_DELETED',
+    action: 'SURVEY_ARCHIVED',
     resourceId: req.params.id,
-    reason: `Archived/deleted survey "${deleted.title}"`
+    reason: `Closed survey "${survey.title}" while retaining its responses.`
   });
-  res.json({ success: true });
+  res.json({ success: true, survey });
 });
 
 app.get('/api/surveys/:id/responses', (req, res) => {
@@ -1953,13 +2070,15 @@ app.post('/api/surveys/:id/responses', (req, res) => {
   if (account.role !== 'admin' && survey.status !== 'published') {
     return res.status(409).json({ error: 'This survey is not accepting responses.' });
   }
+  const validationError = validateSurveyAnswers(survey, req.body?.answers);
+  if (validationError) return res.status(400).json({ error: validationError });
   const newResp = {
-    id: `sr-${Date.now()}`,
+    id: `sr-${randomUUID()}`,
     surveyId: req.params.id,
     isAnonymous: survey.isAnonymous,
     respondentName: survey.isAnonymous ? undefined : account.name,
     respondentEmail: survey.isAnonymous ? undefined : account.email,
-    answers: req.body.answers || {},
+    answers: req.body.answers,
     submittedAt: new Date().toISOString()
   };
   surveyResponses.unshift(newResp);
@@ -2265,7 +2384,7 @@ app.put('/api/activities/:id', (req, res) => {
   };
   const form = ensureActivityEvaluationForm(activities[idx]);
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'ACTIVITY_UPDATED',
@@ -2284,7 +2403,7 @@ app.delete('/api/activities/:id', (req, res) => {
   const deleted = activities[idx];
   deleted.status = 'archived';
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'ACTIVITY_ARCHIVED',
@@ -2313,7 +2432,7 @@ app.post('/api/activities/:id/duplicate', (req, res) => {
   const form = ensureActivityEvaluationForm(cloned);
   activities.unshift(cloned);
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'ACTIVITY_DUPLICATED',
@@ -2327,14 +2446,25 @@ app.post('/api/activities/:id/duplicate', (req, res) => {
 // USER ACCOUNTS & RECOVERY ENDPOINTS
 // ==========================================
 app.put('/api/users/:id', (req, res) => {
+  const { role, status, department, title } = req.body || {};
+  if (role !== undefined && !['admin', 'participant'].includes(role)) return res.status(400).json({ error: 'Choose a valid account role.' });
+  if (status !== undefined && !['active', 'inactive'].includes(status)) return res.status(400).json({ error: 'Choose a valid account status.' });
+  if (department !== undefined && (typeof department !== 'string' || department.length > 200)) return res.status(400).json({ error: 'Department cannot exceed 200 characters.' });
+  if (title !== undefined && (typeof title !== 'string' || title.length > 200)) return res.status(400).json({ error: 'Title cannot exceed 200 characters.' });
   const idx = users.findIndex(u => u.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'User not found' });
     return;
   }
-  users[idx] = { ...users[idx], ...req.body };
+  users[idx] = {
+    ...users[idx],
+    ...(role !== undefined ? { role } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(department !== undefined ? { department: department.trim() } : {}),
+    ...(title !== undefined ? { title: title.trim() } : {})
+  };
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'USER_ROLE_STATUS_UPDATED',
@@ -2342,6 +2472,88 @@ app.put('/api/users/:id', (req, res) => {
     reason: `Updated permissions/status for ${users[idx].name}`
   });
   res.json(users[idx]);
+});
+
+app.patch('/api/users/:id/profile', (req, res) => {
+  const account = res.locals.user as ServerUser;
+  if (account.id !== req.params.id) {
+    return res.status(403).json({ error: 'You can only update your own profile.' });
+  }
+
+  const { name, department, title } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 200) {
+    return res.status(400).json({ error: 'Enter a name between 1 and 200 characters.' });
+  }
+  if (typeof department !== 'string' || department.length > 200 || typeof title !== 'string' || title.length > 200) {
+    return res.status(400).json({ error: 'Department and title must each be 200 characters or fewer.' });
+  }
+
+  const user = users.find(item => item.id === account.id);
+  if (!user) return res.status(404).json({ error: 'Your account profile was not found.' });
+  user.name = name.trim();
+  user.department = department.trim();
+  user.title = title.trim();
+  auditLogs.unshift({
+    id: `log-${randomUUID()}`,
+    timestamp: new Date().toISOString(),
+    adminName: user.name,
+    action: 'ADMIN_PROFILE_UPDATED',
+    resourceId: user.id,
+    reason: 'Updated administrator profile details.'
+  });
+  return res.json(user);
+});
+
+app.post('/api/account/password', async (req, res) => {
+  const account = res.locals.user as ServerUser;
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
+    return res.status(400).json({ error: 'Enter your current password and a new password with at least 8 characters.' });
+  }
+  if (!supabaseUrl || !supabasePublishableKey) {
+    return res.status(503).json({ error: 'Supabase password management is not configured on the server.' });
+  }
+
+  const accessToken = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  if (!accessToken) return res.status(401).json({ error: 'A valid sign-in session is required.' });
+  try {
+    const verification = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { apikey: supabasePublishableKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: account.email, password: currentPassword })
+    });
+    if (!verification.ok) {
+      if (verification.status === 400 || verification.status === 401) {
+        return res.status(400).json({ error: 'The current password is incorrect.' });
+      }
+      console.error(`Supabase password verification returned HTTP ${verification.status}.`);
+      return res.status(502).json({ error: 'The authentication service could not verify your password.' });
+    }
+
+    const verifiedSession = await verification.json() as { user?: { id?: string } };
+    if (verifiedSession.user?.id !== account.id) {
+      return res.status(403).json({ error: 'The password credentials do not match your signed-in account.' });
+    }
+
+    const updateResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: 'PUT',
+      headers: {
+        apikey: supabasePublishableKey,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ password: newPassword })
+    });
+    if (!updateResponse.ok) {
+      const errorText = await updateResponse.text();
+      console.error(`Supabase password update returned HTTP ${updateResponse.status}: ${errorText}`);
+      return res.status(502).json({ error: 'Supabase could not update your password. Please try again.' });
+    }
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('Supabase password update failed:', error);
+    return res.status(502).json({ error: 'The authentication service is unavailable.' });
+  }
 });
 
 app.post('/api/users/:id/reset', async (req, res) => {
@@ -2371,7 +2583,7 @@ app.post('/api/users/:id/reset', async (req, res) => {
   }
 
   auditLogs.unshift({
-    id: `log-${Date.now()}`,
+    id: `log-${randomUUID()}`,
     timestamp: new Date().toISOString(),
     adminName: 'Administrator',
     action: 'USER_SECURITY_CREDENTIAL_RESET',
@@ -2379,6 +2591,27 @@ app.post('/api/users/:id/reset', async (req, res) => {
     reason: `Issued temporary credential reset token for ${user.email}`
   });
   res.json({ success: true, message: `Password reset email sent to ${user.email}` });
+});
+
+app.delete('/api/users/:id', (req, res) => {
+  const account = res.locals.user as ServerUser;
+  if (req.params.id === account.id) {
+    return res.status(409).json({ error: 'You cannot deactivate your own administrator account.' });
+  }
+  const user = users.find(item => item.id === req.params.id);
+  if (!user) return res.status(404).json({ error: 'User account not found.' });
+  if (user.status === 'inactive') return res.json({ success: true, status: 'inactive' });
+
+  user.status = 'inactive';
+  auditLogs.unshift({
+    id: `log-${randomUUID()}`,
+    timestamp: new Date().toISOString(),
+    adminName: account.name,
+    action: 'USER_DEACTIVATED',
+    resourceId: user.id,
+    reason: `Deactivated account for ${user.email}.`
+  });
+  return res.json({ success: true, status: user.status });
 });
 
 type PersistedServerState = {

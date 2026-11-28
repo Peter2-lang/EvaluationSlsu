@@ -15,51 +15,40 @@ import {
 } from 'lucide-react';
 
 export const AdminAccountView: React.FC = () => {
-  const { currentUser, auditLogs, addToast } = useApp();
+  const { currentUser, auditLogs, updateMyProfile, changeMyPassword } = useApp();
 
   const [name, setName] = useState(currentUser.name);
-  const [email, setEmail] = useState(currentUser.email);
   const [department, setDepartment] = useState(currentUser.department || 'Office of the Campus Director & Quality Assurance');
   const [title, setTitle] = useState(currentUser.title || 'Director of Extension Services');
-
-  // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(true);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
 
-  const handleUpdateProfile = (e: React.FormEvent) => {
+  const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    addToast({
-      type: 'success',
-      title: 'Profile Updated',
-      description: 'Administrative profile details saved successfully.'
-    });
+    setIsSavingProfile(true);
+    try {
+      await updateMyProfile({ name, department, title });
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentPassword) {
-      addToast({ type: 'info', title: 'Password Required', description: 'Enter current administrative password.' });
-      return;
+    if (newPassword !== confirmPassword) return;
+    setIsChangingPassword(true);
+    try {
+      if (await changeMyPassword(currentPassword, newPassword)) {
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      }
+    } finally {
+      setIsChangingPassword(false);
     }
-    if (newPassword.length < 8) {
-      addToast({ type: 'error', title: 'Weak Password', description: 'New password must have at least 8 characters.' });
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      addToast({ type: 'error', title: 'Mismatch', description: 'New passwords do not match.' });
-      return;
-    }
-
-    addToast({
-      type: 'success',
-      title: 'Password Changed',
-      description: 'Your administrator password has been updated securely.'
-    });
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
   };
 
   const myAuditLogs = auditLogs.filter(log => log.adminName.toLowerCase().includes(currentUser.name.toLowerCase().split(' ')[0] || ''));
@@ -116,10 +105,11 @@ export const AdminAccountView: React.FC = () => {
               <input
                 type="email"
                 required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={currentUser.email}
+                readOnly
                 className="w-full border border-slate-300 rounded-lg p-2.5 text-xs text-slate-900"
               />
+              <p className="mt-1 text-[11px] text-slate-500">Email is managed by Supabase Authentication and cannot be changed here.</p>
             </div>
 
             <div>
@@ -145,10 +135,11 @@ export const AdminAccountView: React.FC = () => {
             <div className="pt-2">
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+                disabled={isSavingProfile}
+                className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs disabled:cursor-wait disabled:opacity-60"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Save Profile Changes</span>
+                <span>{isSavingProfile ? 'Saving Profile...' : 'Save Profile Changes'}</span>
               </button>
             </div>
           </form>
@@ -166,6 +157,7 @@ export const AdminAccountView: React.FC = () => {
               <label className="block font-semibold text-slate-700 mb-1">Current Password</label>
               <input
                 type="password"
+                required
                 placeholder="••••••••"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
@@ -178,6 +170,8 @@ export const AdminAccountView: React.FC = () => {
                 <label className="block font-semibold text-slate-700 mb-1">New Password</label>
                 <input
                   type="password"
+                  required
+                  minLength={8}
                   placeholder="Min. 8 characters"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -189,6 +183,7 @@ export const AdminAccountView: React.FC = () => {
                 <label className="block font-semibold text-slate-700 mb-1">Confirm Password</label>
                 <input
                   type="password"
+                  required
                   placeholder="Repeat new password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -197,37 +192,25 @@ export const AdminAccountView: React.FC = () => {
               </div>
             </div>
 
-            {/* 2FA Toggle */}
             <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Smartphone className="w-4 h-4 text-blue-800" />
                 <div>
                   <span className="font-bold text-slate-900 block text-xs">Two-Factor Authentication (2FA)</span>
-                  <span className="text-[11px] text-slate-500">Require mobile OTP for institutional audits</span>
+                  <span className="text-[11px] text-slate-500">Multi-factor authentication is managed by the institutional Supabase Auth configuration.</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setTwoFactorEnabled(!twoFactorEnabled)}
-                className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                  twoFactorEnabled ? 'bg-blue-800' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                    twoFactorEnabled ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+              <span className="shrink-0 rounded-full bg-amber-100 px-2 py-1 text-[10px] font-bold uppercase text-amber-900">Not configured</span>
             </div>
 
             <div className="pt-2">
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+                disabled={isChangingPassword || newPassword !== confirmPassword}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs disabled:cursor-wait disabled:opacity-60"
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Update Password</span>
+                <span>{isChangingPassword ? 'Updating Password...' : 'Update Password'}</span>
               </button>
             </div>
           </form>

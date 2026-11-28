@@ -86,6 +86,7 @@ export const AdminDashboardView: React.FC = () => {
   const [newUserRole, setNewUserRole] = useState<UserRole>('participant');
   const [newUserDept, setNewUserDept] = useState('Faculty of Computer Studies and Information Technology (FCSIT)');
   const [newUserTitle, setNewUserTitle] = useState('Community Beneficiary');
+  const [isCreatingUser, setIsCreatingUser] = useState(false);
 
   // System Settings state
   const [settingsForm, setSettingsForm] = useState(systemSettings);
@@ -201,15 +202,16 @@ export const AdminDashboardView: React.FC = () => {
     setUnmaskReason('');
   };
 
-  const handleConfirmUnmask = () => {
+  const handleConfirmUnmask = async () => {
     if (!unmaskTarget || !unmaskReason.trim()) return;
 
-    logAuditAction(
+    const logged = await logAuditAction(
       'UNMASK_BENEFICIARY_PII',
       unmaskTarget.id,
       unmaskReason.trim(),
       unmaskTarget.controlNumber
     );
+    if (!logged) return;
 
     setUnmaskedIds(prev => ({ ...prev, [unmaskTarget.id]: true }));
     setUnmaskTarget(null);
@@ -236,25 +238,29 @@ export const AdminDashboardView: React.FC = () => {
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUserName.trim() || !newUserEmail.trim()) return;
+    if (isCreatingUser || !newUserName.trim() || !newUserEmail.trim()) return;
+    setIsCreatingUser(true);
+    try {
+      const created = await createUserAccount({
+        name: newUserName.trim(),
+        email: newUserEmail.trim(),
+        role: newUserRole,
+        department: newUserDept,
+        title: newUserTitle,
+        status: 'active'
+      });
+      if (!created) return;
 
-    const created = await createUserAccount({
-      name: newUserName.trim(),
-      email: newUserEmail.trim(),
-      role: newUserRole,
-      department: newUserDept,
-      title: newUserTitle,
-      status: 'active'
-    });
-    if (!created) return;
-
-    setShowAddUserModal(false);
-    setNewUserName('');
-    setNewUserEmail('');
+      setShowAddUserModal(false);
+      setNewUserName('');
+      setNewUserEmail('');
+    } finally {
+      setIsCreatingUser(false);
+    }
   };
 
   const handleDeleteUser = async (uId: string, uName: string) => {
-    if (confirm(`Are you sure you want to delete user account "${uName}"?`)) {
+    if (confirm(`Deactivate user account "${uName}"? Their evaluation history will be retained.`)) {
       await deleteUserAccount(uId);
     }
   };
@@ -703,7 +709,8 @@ export const AdminDashboardView: React.FC = () => {
                         </button>
                         <button
                           onClick={() => handleDeleteUser(u.id, u.name)}
-                          title="Delete User"
+                          title="Deactivate User"
+                          aria-label={`Deactivate user ${u.name}`}
                           className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1201,16 +1208,18 @@ export const AdminDashboardView: React.FC = () => {
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={isCreatingUser}
                   onClick={() => setShowAddUserModal(false)}
-                  className="px-3.5 py-2 rounded-lg bg-slate-100 text-slate-700 font-semibold"
+                  className="px-3.5 py-2 rounded-lg bg-slate-100 text-slate-700 font-semibold disabled:cursor-wait disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-900 text-white font-bold hover:bg-blue-950"
+                  disabled={isCreatingUser}
+                  className="px-4 py-2 rounded-lg bg-blue-900 text-white font-bold hover:bg-blue-950 disabled:cursor-wait disabled:opacity-60"
                 >
-                  Save Account
+                  {isCreatingUser ? 'Creating Account...' : 'Save Account'}
                 </button>
               </div>
             </form>

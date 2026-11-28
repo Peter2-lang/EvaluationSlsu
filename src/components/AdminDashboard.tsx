@@ -216,15 +216,16 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleConfirmUnmask = () => {
+  const handleConfirmUnmask = async () => {
     if (!unmaskTarget || !unmaskReason.trim()) return;
 
-    logAuditAction(
+    const logged = await logAuditAction(
       'UNMASK_PARTICIPANT_PII',
       unmaskTarget.id,
       unmaskReason.trim(),
       unmaskTarget.controlNumber
     );
+    if (!logged) return;
 
     setUnmaskedIds(prev => ({ ...prev, [unmaskTarget.id]: true }));
     addToast({
