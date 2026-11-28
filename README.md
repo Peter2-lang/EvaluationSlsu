@@ -1,53 +1,192 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Extension Services Evaluation System with Data Analytics
 
-# Run and deploy your AI Studio app
+**Institution:** Southern Leyte State University — Hinunangan Campus
+**Course:** BS Information Technology (Capstone Project)
+**Academic Year:** 2025-2026
 
-This contains everything you need to run your app locally.
+---
 
-View your app in AI Studio: https://ai.studio/apps/8823ee4d-6e82-4342-90f8-ebccb9b5ffdd
+## Overview
 
-## Run Locally
+A production-ready web-based evaluation and reporting system for university extension services. Supports online/offline evaluation collection, dynamic form building, AI-assisted executive reporting, and institutional analytics.
 
-**Prerequisites:**  Node.js
+**Live Demo:** [https://evaluation-alpha-pink.vercel.app](https://evaluation-alpha-pink.vercel.app)
+**Repository:** [GitHub](https://github.com/capapasarnelyn002-afk/Evaluation)
 
+---
 
-1. Install dependencies:
-   `npm install`
-2. Copy `.env.example` to `.env.local` and set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`. Set `GEMINI_API_KEY` if AI reporting is needed. Vite uses the public `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (or `SUPABASE_ANON_KEY`) for browser OAuth; explicit `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` values can also be supplied.
-3. In the Supabase SQL Editor, run all of [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after pulling schema updates.
-4. Run the app:
-   `npm run dev`
+## Features
 
-The server requires Supabase configuration and stores users, activities, forms, evaluations, surveys, responses, audit logs, settings, and themes in separate tables. Successful data-changing requests are committed through a database transaction before the API reports success. It does not create default users or demo records. The SQL creates an Auth trigger that adds application profiles for email/password and invited users. Only active administrator accounts can sign in to the dashboard or call protected application APIs. Google sign-ins are limited to users with an existing application profile. To grant administrator access, run `update public.users set role = 'admin' where email = 'your-user@example.com';` with the appropriate email in the SQL Editor.
+### For Administrators
+- **Activity Management** — Create, schedule, and manage extension activities (trainings, seminars, livelihood, outreach, community service)
+- **Dynamic Form Builder** — 18 question types (Likert, rubric tables, grids, conditional logic) with drag-drop sections
+- **Public Evaluation Links** — Anonymous participant submissions via `/evaluate/{formId}`
+- **Offline-First Sync** — Collect on field laptops, reconcile with server via `/api/sync`
+- **AI Executive Reports** — Gemini-powered synthesis of qualitative + quantitative feedback
+- **Real-Time Analytics** — Dimensional scores, sentiment analysis, participation tracking
+- **Theme & Branding** — Full SLSU color/typography customization persisted to Supabase
+- **RBAC & Audit Trail** — RA 10173 compliant PII masking, justified unmasking logs
 
-## Public activity evaluations
+### For Participants
+- **No Account Required** — Public links work instantly
+- **Responsive Design** — Mobile-first, works on any device
+- **Multi-Language Ready** — Structure supports localization
 
-Administrators can publish a form assigned to an active or upcoming extension activity from **Evaluation Form Builder**. The builder provides a public URL. Participants can open `/evaluate/{form-id}` without signing in; `/evaluate` lists currently available public forms. Only published forms with public submissions enabled and an active activity are served. An optional form expiration date and the activity deadline close the link automatically. Public submissions are validated server-side, rate-limited by a database-backed per-form/network window, idempotent on retry, and stored as anonymous evaluation records in the existing evaluation table. To accept the related schema additions, re-run [`supabase/schema.sql`](./supabase/schema.sql).
+---
 
-Administrator profile name, department, and title changes are saved to the application user record; email remains managed by Supabase Auth. Password changes verify the current password and update the signed-in Supabase Auth account. User removal deactivates the account rather than deleting it, preserving its record and evaluation history. Survey definitions and responses are validated by the API before persistence; archiving a survey closes it and retains its responses. Multi-factor authentication is not configured by this application and must be enabled in the institutional Supabase Auth setup.
+## Tech Stack
 
-Website appearance and institutional settings are read directly from their authoritative Supabase rows. The app waits for authentication and the saved appearance configuration before rendering any page. Configuration API responses are sent with no-store headers, and administrators refresh saved configuration on focus and every 30 seconds while visible. Each configuration row has a database-managed version; saves use optimistic concurrency and return a conflict instead of overwriting edits made on another device. General application snapshot saves do not write configuration rows.
+| Layer | Technology |
+|-------|------------|
+| Frontend | React 19, TypeScript, Vite, TailwindCSS v4 |
+| Backend | Express.js, TypeScript, Node.js 20+ |
+| Database | Supabase (PostgreSQL 15) with Row Level Security |
+| Auth | Supabase Auth (Email + Google OAuth) |
+| AI | Google Gemini 3.8 Flash (executive reports) |
+| Hosting | Vercel (serverless functions + static) |
+| Charts | CSS-only (no heavy charting libs) |
 
-`SUPABASE_SECRET_KEY` is server-only; never prefix it with `VITE_` or expose it in the browser. The app uses Supabase's REST and Auth APIs, so it does not need the PostgreSQL connection string or its database password.
+---
 
-### Enable Google sign-in
+## Quick Start (Local)
 
-Google sign-in uses Supabase OAuth and is limited to users who already have a matching row in `public.users`. New Google accounts are not automatically granted an application profile.
+### Prerequisites
+- Node.js ≥ 20
+- npm ≥ 11
+- Supabase project (free tier)
+- Git
 
-1. In Google Cloud Console, create a **Web application** OAuth client. Add your deployed app origin and `http://localhost:3000` as authorized JavaScript origins. Set the authorized redirect URI to `https://<project-ref>.supabase.co/auth/v1/callback`. If the Google consent screen is in testing mode, add allowed Google accounts as test users.
-2. In Supabase, open **Authentication → Sign In / Providers → Google**, enable the provider, and enter the Google client ID and client secret.
-3. In Supabase **Authentication → URL Configuration**, add the deployed app URL (for example `https://your-project.vercel.app/**`) and local URL (`http://localhost:3000/**`) to the redirect URL allow list.
-4. Ensure Vercel has `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` configured for the deployment, or set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to those same public values. Redeploy after changing them because Vite embeds public configuration during the build. Never put the Supabase secret key in a `VITE_` variable.
-5. Apply the updated [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor. Ensure the Google account has an existing app profile with the correct Auth user ID and `active` status. Google sign-in does not promote users; adjust `role` separately if administrator access is required.
+### 1. Clone & Install
+```bash
+git clone https://github.com/capapasarnelyn002-afk/Evaluation.git
+cd Evaluation
+npm install
+```
 
-## Database readiness and recovery
+### 2. Configure Environment
+```bash
+cp .env.example .env.local
+```
 
-Run [`supabase/schema_audit.sql`](./supabase/schema_audit.sql) in the intended Supabase project's SQL Editor. It is read-only and reports missing tables, columns, functions, the submission uniqueness index, RLS, and service-role table access. Back up production data before applying any repair. The version-controlled [`supabase/schema.sql`](./supabase/schema.sql) defines the application schema and is the SQL Editor script for a project that has not yet been initialized; review audit findings before rerunning it on a populated project.
+Edit `.env.local`:
+```env
+# Server-side (never in browser)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SECRET_KEY=your-service-role-key
+SUPABASE_PUBLISHABLE_KEY=your-anon-key
 
-The server uses Supabase's HTTPS Data API, so `DATABASE_URL`, a direct PostgreSQL password, and a connection pool are not required. Keep `SUPABASE_SECRET_KEY` server-side and use the same project for the URL and both keys. An empty public evaluation list is valid and returns `[]`; `/api/health` returns HTTP 503 if the database or required schema checks fail.
+# Client-side (Vite embeds at build time)
+VITE_SUPABASE_URL=https://your-project.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=your-anon-key
 
-## Deploy to Vercel
+# Optional: AI reports
+GEMINI_API_KEY=your-gemini-key
+```
 
-Import the repository into Vercel and set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY` in the project environment variables. Set `GEMINI_API_KEY` if AI features are needed. The Vercel API function in [`api/[...path].ts`](./api/[...path].ts) serves the Express API, while Vite's production build is served from `dist`. Run or re-run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor before deploying schema changes. The latest schema includes versioned appearance/settings save functions and a direct configuration read function. `GET /api/health` checks Supabase connectivity, the required tables and columns, and the application snapshot. It returns HTTP 503 until all checks pass. `GET /api/database/status` uses the same readiness check. Public form reads use the database tables directly, and public submissions are inserted into `evaluations` with an idempotency key. Loading the server snapshot does not write or reseed database data.
+### 3. Database Setup
+1. In Supabase Dashboard → **SQL Editor**
+2. Run `supabase/schema.sql` (creates tables, RLS, functions, indexes)
+3. Run `supabase/schema_audit.sql` — **must return 0 rows**
+
+### 4. Create Admin User
+```sql
+-- After user signs in once via Supabase Auth:
+UPDATE public.users SET role = 'admin' WHERE email = 'your-email@slsu.edu.ph';
+```
+
+### 5. Run Development Server
+```bash
+npm run dev
+# Opens http://localhost:3000
+```
+
+---
+
+## Available Scripts
+
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Start dev server (Express + Vite HMR) |
+| `npm run build` | Production build (`dist/`) |
+| `npm run preview` | Preview production build |
+| `npm run lint` | TypeScript type check (`tsc --noEmit`) |
+| `npm test` | Run unit tests |
+| `npm run clean` | Remove build artifacts |
+
+---
+
+## Project Structure
+
+```
+Evaluation/
+├── api/[...path].ts       # Vercel serverless adapter
+├── lib/                   # Shared utilities (databaseHealth)
+├── public/                # Static assets
+├── server.ts              # Express API (3000+ lines)
+├── supabase/
+│   ├── schema.sql         # Complete DDL + functions + RLS
+│   └── schema_audit.sql   # Read-only production validator
+├── src/
+│   ├── components/
+│   │   ├── admin/         # 5 admin modules
+│   │   ├── dashboards/    # Role-based dashboards
+│   │   └── ui/            # Reusable primitives
+│   ├── context/
+│   │   └── AppContext.tsx # Global state + API orchestration
+│   ├── data/              # Seed data, constants
+│   ├── types/index.ts     # TypeScript interfaces
+│   ├── utils/             # API client, Supabase client, tests
+│   ├── App.tsx            # Routes + layout
+│   └── main.tsx           # Entry point
+├── .env.example
+├── package.json
+├── tsconfig.json
+├── vercel.json
+└── vite.config.ts
+```
+
+---
+
+## Deployment (Vercel + Supabase)
+
+See **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)** for step-by-step production deployment.
+
+### Quick Vercel Setup
+1. Import repo to Vercel
+2. Add environment variables (see guide)
+3. Deploy → auto-builds on push to `main`
+4. Update Supabase Auth redirect URLs with Vercel domain
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|----------|---------|
+| [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) | Vercel + Supabase production deployment |
+| [DATABASE_DOCUMENTATION.md](DATABASE_DOCUMENTATION.md) | Schema, ERD, RLS, functions, compliance |
+| [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) | Architecture diagrams, data flows |
+| [TESTING_REPORT.md](TESTING_REPORT.md) | Test results, coverage |
+| [AGENT_WORK_REPORT.md](AGENT_WORK_REPORT.md) | Development log |
+
+---
+
+## Compliance
+
+- **RA 10173** (Data Privacy Act) — PII masking, audit trail, consent
+- **AACCUP Level III** — Accreditation-ready reporting
+- **CHED Memo** — Extension service evaluation standards
+- **SLSU Quality Assurance** — Institutional benchmarks
+
+---
+
+## License
+
+Capstone Project — Southern Leyte State University, Hinunangan Campus
+Faculty of Computer Studies and Information Technology (FCSIT)
+
+---
+
+## Support
+
+For technical questions: [GitHub Issues](https://github.com/capapasarnelyn002-afk/Evaluation/issues)
